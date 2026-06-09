@@ -1,0 +1,20 @@
+{
+  "name": "k6-enterprise-load-test",
+  "version": "2.0.0",
+  "description": "Enterprise-grade k6 load test suite with structured logging, per-endpoint metrics, and stakeholder HTML reports.",
+  "type": "module",
+  "scripts": {
+    "cipher:smoke":  "node run.js cipherschools smoke",
+    "cipher:load":   "node run.js cipherschools load",
+    "cipher:stress": "node run.js cipherschools stress",
+
+    "codefir:smoke":  "node run.js codefir smoke",
+    "codefir:load":   "node run.js codefir load",
+    "codefir:stress": "node run.js codefir stress",
+
+    "default": "node run.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5"
+  }
+}

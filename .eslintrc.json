@@ -1,0 +1,18 @@
+{
+  "env": {
+    "es2020": true
+  },
+  "parserOptions": {
+    "ecmaVersion": 2020,
+    "sourceType": "module"
+  },
+  "globals": {
+    "__ENV": "readonly",
+    "__VU":  "readonly",
+    "open":  "readonly"
+  },
+  "rules": {
+    "no-console": "off",
+    "no-unused-vars": "warn"
+  }
+}

@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/dotenv/ChangeLog.md
+node_modules/dotenv/LICENSE
+
+# k6 test results
+results/
+
+# Environment
+.env
+
+# k6 built-in modules (not real Node.js modules)
+k6/http
+k6/metrics
+k6/data
+k6/checks
+
+# Config files
+package-lock.json
