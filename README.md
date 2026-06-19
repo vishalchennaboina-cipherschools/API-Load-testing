@@ -295,3 +295,59 @@ This project handles Cloudflare protection by:
 - Passing **`cf_clearance` cookie** via cookie jar
 - **Retry logic** — retries up to 2x on `status 0` or `503`
 - **Low VU count** — avoids triggering rate limits
+
+/**
+ - script.js — CipherSchools Enterprise k6 Load Test Suite
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
+ * ╔══════════════════════════════════════════════════════════════════╗
+ * ║   Course / Batch Detail Flow — Change Log Addition               ║
+ * ╚══════════════════════════════════════════════════════════════════╝
+ *
+ * [16] COURSE-STAGES & LECTURE ENDPOINTS ADDED
+ *      Reverse-engineered from the Playwright journey:
+ *        Courses → Batches → Specific Batch → Lectures → Start Lecture
+ *        → Videos / Article / Test tabs → Practice → Stages → Problems
+ *        → Assignments → Tests → Stage Tests → Additional Tests
+ *        → Projects → Resources → Updates → Support
+ *
+ *      loadCourseStages()        — GET /api/v3/course-stages?courseId={id}
+ *      loadLectureVideo(filter)  — GET /api/v3/course-stages/video?courseId={id}&videoSeqNo={seq}&page=1&limit=15&filter={all|test|article}
+ *      loadCourseStagesTests()   — GET /api/v3/course-stages/tests?courseId={id}&page=1&limit=1&type=test
+ *      loadBatchProjects()       — GET /api/v1/batches/projects?batchId={id}&page=1&limit=10&search=&status=all
+ *      loadBatchResources()      — GET /api/v1/batches/get?batchId={id}&type=resources&page=1&limit=100
+ *      loadBatchUpdates()        — GET /api/v1/batches/get?batchId={id}&type=updates&page=1&limit=6
+ *      loadBatchSupport()        — GET /api/v1/feedbacks/batch/support?id={id}&page=1&limit=100&filter=all
+ *
+ *      NOTE: loadPractice() and loadPracticeProblems()/loadAssignments() and
+ *      loadBatchTests() already existed and cover the Practice/Problems/
+ *      Assignments/Stage-Tests tabs — they are reused as-is, just called at
+ *      the correct point in the new flow below.
+ *
+ * [17] NEW ENV VARS
+ *      VIDEO_SEQ_NO — the videoSeqNo query param captured from the "Start Now"
+ *                     lecture action (base64-looking token, e.g. 'NTg3OQ==').
+ *                     [NEEDS NETWORK VERIFICATION FROM BROWSER DEVTOOLS] — the
+ *                     value is almost certainly per-lecture/per-user; the
+ *                     constant default below is only a placeholder captured
+ *                     from one HAR trace and may not be reusable across VUs.
+ *
+ * [18] COURSE-STAGES THRESHOLDS
+ *      Per-endpoint P95 + failure count thresholds added for every new step,
+ *      matching the global SLA used elsewhere (P95 < 3s / P99 < 5s).
+ *
+ * [19] FLOW POSITION
+ *      New steps run as Step 4a–4h, between "Login → Batch" and the existing
+ *      Practice/Problems/Assignments/Batch-Tests chain, mirroring the order a
+ *      real user clicks through tabs on the lecture page. Labs flow (Step 7+)
+ *      is unchanged and still runs last.
+ *
+ * [20] SAFE DEFAULTS
+ *      All new steps follow the existing handleResponse() pattern: on failure
+ *      they log and return null but DO NOT abort the VU (these are secondary
+ *      tabs, not part of the critical path), except loadCourseStages() which
+ *      gates the rest of the new block since it represents the entry point of
+ *      the lecture page.
+ *
+ * Previous change log entries [1]–[15] unchanged — see original header above.
+ */

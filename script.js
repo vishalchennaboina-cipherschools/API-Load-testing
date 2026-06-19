@@ -1,60 +1,12 @@
 /**
  * script.js — CipherSchools Enterprise k6 Load Test Suite
- * ─────────────────────────────────────────────────────────────────────────────
  *
- * ╔══════════════════════════════════════════════════════════════════╗
- * ║   Labs (CipherLabs) Integration — Change Log Addition           ║
- * ╚══════════════════════════════════════════════════════════════════╝
+ * Flow: Login → Batch → Lecture detail (Videos/Article/Test) → Stage Tests
+ *       → Practice → Practice Problems → Assignments → Projects → Resources
+ *       → Updates → Support
  *
- * [11] LABS ENDPOINTS ADDED
- *      8 new step functions covering the complete CipherLabs user journey:
- *
- *      loadLabsProblems()      — GET /api/v1/labs/problems?type=normal
- *      loadLabsWeekly()        — GET /api/v1/labs/problems?type=weekly
- *      loadLabsProblemDetail() — GET /api/v1/labs/problem?slug={slug}&type=coding
- *      loadLabsTags()          — GET /api/v1/labs/tags?type=problem
- *      loadLabsActivity()      — GET /api/v1/labs/activity
- *      loadLabsSubmissions()   — GET /api/v1/labs/submissions?problemId={id}&type=coding
- *      runLabsSolution()       — POST /api/v1/labs/run   (code execution)
- *      submitLabsSolution()    — POST /api/v1/labs/submit (final submission)
- *
- * [12] LABS ENV VARS
- *      PROBLEM_SLUG  — slug of the problem to detail/run/submit (e.g. 'two-sum')
- *      PROBLEM_ID    — _id of the same problem
- *      USER_CODE     — solution source code (escaped string)
- *      CODE_LANGUAGE — java | cpp | c | javascript | python | sql
- *      LAB_TYPE      — coding | sql  (controls detail/submission endpoints)
- *
- * [13] LABS THRESHOLDS
- *      Per-endpoint P95 + failure count thresholds added for every labs step.
- *      POST /run has a relaxed P95 (10 s) since code execution is inherently
- *      slow. POST /submit has P95 < 5 s.
- *
- * [14] LABS FLOW POSITION
- *      Labs steps run as Step 6+ after the existing batch/practice/assignments
- *      chain. The full VU flow is now:
- *        login → batch → batch_tests → practice → practice_problems
- *        → assignments → labs_tags → labs_activity → labs_problems
- *        → labs_weekly → labs_detail → labs_submissions
- *        → labs_run → labs_submit
- *
- * [15] SAFE DEFAULTS
- *      All labs POST steps check for PROBLEM_ID / USER_CODE presence before
- *      firing so the script never sends garbage payloads. If the env vars are
- *      absent the step is skipped with a warning log — the rest of the flow
- *      continues unaffected.
- *
- * Previous change log entries [1]–[10] unchanged — see original header above.
- *
- * Run examples:
- *   k6 run script.js
- *   k6 run -e TEST_TYPE=smoke script.js
- *   k6 run \
- *     -e PROBLEM_SLUG=two-sum \
- *     -e PROBLEM_ID=64abc123def456 \
- *     -e USER_CODE="class Solution { public int[] twoSum(int[] n,int t){return null;} }" \
- *     -e CODE_LANGUAGE=java \
- *     script.js
+ * NOTE: All CipherLabs ("labs_*") step functions, registrations, thresholds,
+ * and default()-flow calls are commented out below. Uncomment to re-enable.
  */
 
 import http             from 'k6/http';
@@ -81,14 +33,16 @@ const BATCH_SLUG    = __ENV.BATCH_SLUG    || 'tes6b207';
 const BATCH_ID      = __ENV.BATCH_ID      || '696dcf94439e992b1b16b207';
 const COURSE_ID     = __ENV.COURSE_ID     || '6a16d5480ee60733a29b63a8';
 
-// [12] Labs-specific env vars — supply via -e flags or .env
-const PROBLEM_SLUG  = __ENV.PROBLEM_SLUG  || 'combine-two-tables';   // e.g. 'two-sum'
-const PROBLEM_ID    = __ENV.PROBLEM_ID    || '69e635ffc9638eda6350e457';   
-const CODE_LANGUAGE = __ENV.CODE_LANGUAGE || 'SQL';  // java|cpp|c|javascript|python|sql
-const LAB_TYPE      = __ENV.LAB_TYPE      || 'SQL'; // coding | sql
+// videoSeqNo — NEEDS NETWORK VERIFICATION FROM BROWSER DEVTOOLS, may be
+// per-lecture/session and not safely reusable across VUs as a static default.
+const VIDEO_SEQ_NO  = __ENV.VIDEO_SEQ_NO  || 'NTg3OQ==';
 
-// [12] USER_CODE: provide the solution as an env var (single-line escaped)
-// Example: -e USER_CODE="class Solution{public int[] twoSum(int[] n,int t){return null;}}"
+/*
+// ── Labs-specific env vars (disabled along with labs steps below) ─────────
+const PROBLEM_SLUG  = __ENV.PROBLEM_SLUG  || 'combine-two-tables';
+const PROBLEM_ID    = __ENV.PROBLEM_ID    || '69e635ffc9638eda6350e457';
+const CODE_LANGUAGE = __ENV.CODE_LANGUAGE || 'SQL';
+const LAB_TYPE      = __ENV.LAB_TYPE      || 'SQL';
 const USER_CODE = __ENV.USER_CODE || `
 class Solution {
     public int[] twoSum(int[] nums, int target) {
@@ -101,6 +55,7 @@ class Solution {
         return new int[]{};
     }
 }`.trim();
+*/
 
 // ─── Options ───────────────────────────────────────────────────────────────
 const _presets = { smoke: smokeOptions, load: loadOptions, stress: stressOptions };
@@ -111,11 +66,9 @@ export const options = {
     thresholds: {
         ...(_base.thresholds || {}),
 
-        // ── Global SLA ──────────────────────────────────────────────────────
         http_req_failed:   ['rate<0.01'],
         http_req_duration: ['p(95)<3000', 'p(99)<5000'],
 
-        // ── Existing endpoint thresholds ────────────────────────────────────
         'ep_login_duration':                  ['p(95)<3000', 'p(99)<5000'],
         'ep_batch_duration':                  ['p(95)<3000', 'p(99)<5000'],
         'ep_batch_tests_duration':            ['p(95)<3000', 'p(99)<5000'],
@@ -130,22 +83,34 @@ export const options = {
         'ep_practice_problems_failure':       ['count<10'],
         'ep_assignments_failure':             ['count<10'],
 
-        // [13] Labs thresholds ─────────────────────────────────────────────
-        // Read-only listing endpoints: standard 3 s P95
+        // Course-stages / lecture-detail thresholds
+        'ep_course_stages_duration':          ['p(95)<3000', 'p(99)<5000'],
+        'ep_course_stages_video_duration':    ['p(95)<3000', 'p(99)<5000'],
+        'ep_course_stages_tests_duration':    ['p(95)<3000', 'p(99)<5000'],
+        'ep_batch_projects_duration':         ['p(95)<3000', 'p(99)<5000'],
+        'ep_batch_resources_duration':        ['p(95)<3000', 'p(99)<5000'],
+        'ep_batch_updates_duration':          ['p(95)<3000', 'p(99)<5000'],
+        'ep_batch_support_duration':          ['p(95)<3000', 'p(99)<5000'],
+
+        'ep_course_stages_failure':           ['count<10'],
+        'ep_course_stages_video_failure':     ['count<10'],
+        'ep_course_stages_tests_failure':     ['count<10'],
+        'ep_batch_projects_failure':          ['count<10'],
+        'ep_batch_resources_failure':         ['count<10'],
+        'ep_batch_updates_failure':           ['count<10'],
+        'ep_batch_support_failure':           ['count<10'],
+
+        /*
+        // ── Labs thresholds (disabled) ─────────────────────────────────────
         'ep_labs_problems_duration':          ['p(95)<3000', 'p(99)<5000'],
         'ep_labs_weekly_duration':            ['p(95)<3000', 'p(99)<5000'],
         'ep_labs_problem_detail_duration':    ['p(95)<3000', 'p(99)<5000'],
         'ep_labs_tags_duration':              ['p(95)<3000', 'p(99)<5000'],
         'ep_labs_activity_duration':          ['p(95)<3000', 'p(99)<5000'],
         'ep_labs_submissions_duration':       ['p(95)<3000', 'p(99)<5000'],
-
-        // POST /run — code execution is slow by nature; relaxed to 10 s P95
         'ep_labs_run_duration':               ['p(95)<10000', 'p(99)<20000'],
-
-        // POST /submit — should be faster than run (just stores result)
         'ep_labs_submit_duration':            ['p(95)<5000',  'p(99)<10000'],
 
-        // Failure ceilings
         'ep_labs_problems_failure':           ['count<10'],
         'ep_labs_weekly_failure':             ['count<10'],
         'ep_labs_problem_detail_failure':     ['count<10'],
@@ -154,11 +119,11 @@ export const options = {
         'ep_labs_submissions_failure':        ['count<10'],
         'ep_labs_run_failure':                ['count<10'],
         'ep_labs_submit_failure':             ['count<10'],
+        */
     },
 };
 
 // ─── Register metric buckets ───────────────────────────────────────────────
-// Existing
 registerEndpoint('login');
 registerEndpoint('batch');
 registerEndpoint('batch_tests');
@@ -169,7 +134,21 @@ registerEndpoint('practice_problems_item');
 registerEndpoint('assignments');
 registerEndpoint('assignments_item');
 
-// [11] Labs endpoints
+// Course-stages / lecture-detail endpoints
+registerEndpoint('course_stages');
+registerEndpoint('course_stages_video');
+registerEndpoint('course_stages_tests');
+registerEndpoint('batch_projects');
+registerEndpoint('batch_projects_item');
+registerEndpoint('batch_resources');
+registerEndpoint('batch_resources_item');
+registerEndpoint('batch_updates');
+registerEndpoint('batch_updates_item');
+registerEndpoint('batch_support');
+registerEndpoint('batch_support_item');
+
+/*
+// ── Labs endpoints (disabled) ──────────────────────────────────────────────
 registerEndpoint('labs_problems');
 registerEndpoint('labs_problems_item');
 registerEndpoint('labs_weekly');
@@ -181,6 +160,7 @@ registerEndpoint('labs_submissions');
 registerEndpoint('labs_submissions_item');
 registerEndpoint('labs_run');
 registerEndpoint('labs_submit');
+*/
 
 // ─── Test users ────────────────────────────────────────────────────────────
 const users = new SharedArray('users', function () {
@@ -238,7 +218,7 @@ function handleResponse(res, epKey, checks, logCtx = {}) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// Existing step functions (unchanged)
+// Core step functions
 // ══════════════════════════════════════════════════════════════════════════════
 
 function loginOnce(user) {
@@ -427,17 +407,180 @@ function loadAssignments(token, batchId) {
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
-// [11] Labs step functions — CipherLabs full journey
+// Course-stages / lecture-detail step functions
 // ══════════════════════════════════════════════════════════════════════════════
 
-/**
- * loadLabsProblems(token)
- * [11] GET /api/v1/labs/problems?type=normal&problemType=all&page=1&limit=10
- *
- * Fetches the normal (non-weekly) problems list. Also accepts optional
- * search/filter query params which are appended when present.
- * Returns array of problem objects or null on failure.
- */
+function loadCourseStages(token, courseId) {
+    const res = http.get(
+        `${BASE_URL}/api/v3/course-stages?courseId=${courseId}`,
+        { headers: baseHeaders(token), timeout: '30s', tags: { type: 'course_stages', endpoint: 'course_stages' } }
+    );
+
+    const passed = handleResponse(res, 'course_stages', {
+        'course_stages: status 200':  (r) => r.status >= 200 && r.status < 300,
+        'course_stages: has result':  (r) => { try { const b = JSON.parse(r.body); return !!(b?.result || b?.data); } catch { return false; } },
+        'course_stages: fast (<5 s)': (r) => r.timings.duration < 5000,
+    }, { course_id: courseId });
+
+    if (!passed) return null;
+
+    try {
+        const body  = JSON.parse(res.body);
+        const stage = body?.result || body?.data || {};
+        logSuccess('course_stages', res.status, res.timings.duration, { course_id: courseId });
+        return stage;
+    } catch (e) {
+        logWarning('course_stages', 'json_parse_error', { error: String(e) });
+        return null;
+    }
+}
+
+// Shared by Videos / Article / Test tabs — same endpoint, differing `filter`.
+function loadLectureVideo(token, courseId, filter) {
+    const res = http.get(
+        `${BASE_URL}/api/v3/course-stages/video?courseId=${courseId}&videoSeqNo=${VIDEO_SEQ_NO}&page=1&limit=15&filter=${filter}`,
+        { headers: baseHeaders(token), timeout: '30s', tags: { type: 'course_stages_video', endpoint: 'course_stages_video', filter } }
+    );
+
+    const passed = handleResponse(res, 'course_stages_video', {
+        [`lecture_video_${filter}: status 200`]:  (r) => r.status >= 200 && r.status < 300,
+        [`lecture_video_${filter}: fast (<5 s)`]: (r) => r.timings.duration < 5000,
+    }, { course_id: courseId, filter });
+
+    return passed;
+}
+
+function loadCourseStagesTests(token, courseId) {
+    const res = http.get(
+        `${BASE_URL}/api/v3/course-stages/tests?courseId=${courseId}&page=1&limit=1&type=test`,
+        { headers: baseHeaders(token), timeout: '30s', tags: { type: 'course_stages_tests', endpoint: 'course_stages_tests' } }
+    );
+
+    const passed = handleResponse(res, 'course_stages_tests', {
+        'course_stages_tests: status 200':  (r) => r.status >= 200 && r.status < 300,
+        'course_stages_tests: fast (<5 s)': (r) => r.timings.duration < 5000,
+    }, { course_id: courseId });
+
+    return passed;
+}
+
+function loadBatchProjects(token, batchId) {
+    const res = http.get(
+        `${BASE_URL}/api/v1/batches/projects?batchId=${batchId}&page=1&limit=10&search=&status=all`,
+        { headers: baseHeaders(token), timeout: '30s', tags: { type: 'batch_projects', endpoint: 'batch_projects' } }
+    );
+
+    const passed = handleResponse(res, 'batch_projects', {
+        'batch_projects: status 200':  (r) => r.status >= 200 && r.status < 300,
+        'batch_projects: has result':  (r) => { try { const b = JSON.parse(r.body); return !!(b?.result || b?.data); } catch { return false; } },
+        'batch_projects: fast (<5 s)': (r) => r.timings.duration < 5000,
+    }, { batch_id: batchId });
+
+    if (!passed) return null;
+
+    try {
+        const body     = JSON.parse(res.body);
+        const projects = body?.result?.data || body?.result || body?.data || [];
+        logSuccess('batch_projects', res.status, res.timings.duration, { batch_id: batchId, returned: projects.length });
+        for (const p of projects) {
+            logSuccess('batch_projects_item', 200, 0, { title: p.title || p.name, status: p.status });
+        }
+        return projects;
+    } catch (e) {
+        logWarning('batch_projects', 'json_parse_error', { error: String(e) });
+        return null;
+    }
+}
+
+function loadBatchResources(token, batchId) {
+    const res = http.get(
+        `${BASE_URL}/api/v1/batches/get?batchId=${batchId}&type=resources&page=1&limit=100`,
+        { headers: baseHeaders(token), timeout: '30s', tags: { type: 'batch_resources', endpoint: 'batch_resources' } }
+    );
+
+    const passed = handleResponse(res, 'batch_resources', {
+        'batch_resources: status 200':  (r) => r.status >= 200 && r.status < 300,
+        'batch_resources: has result':  (r) => { try { const b = JSON.parse(r.body); return !!(b?.result || b?.data); } catch { return false; } },
+        'batch_resources: fast (<5 s)': (r) => r.timings.duration < 5000,
+    }, { batch_id: batchId });
+
+    if (!passed) return null;
+
+    try {
+        const body      = JSON.parse(res.body);
+        const resources = body?.result?.data || body?.result || body?.data || [];
+        logSuccess('batch_resources', res.status, res.timings.duration, { batch_id: batchId, returned: resources.length });
+        for (const r of resources) {
+            logSuccess('batch_resources_item', 200, 0, { title: r.title || r.name, type: r.type });
+        }
+        return resources;
+    } catch (e) {
+        logWarning('batch_resources', 'json_parse_error', { error: String(e) });
+        return null;
+    }
+}
+
+function loadBatchUpdates(token, batchId) {
+    const res = http.get(
+        `${BASE_URL}/api/v1/batches/get?batchId=${batchId}&type=updates&page=1&limit=6`,
+        { headers: baseHeaders(token), timeout: '30s', tags: { type: 'batch_updates', endpoint: 'batch_updates' } }
+    );
+
+    const passed = handleResponse(res, 'batch_updates', {
+        'batch_updates: status 200':  (r) => r.status >= 200 && r.status < 300,
+        'batch_updates: has result':  (r) => { try { const b = JSON.parse(r.body); return !!(b?.result || b?.data); } catch { return false; } },
+        'batch_updates: fast (<5 s)': (r) => r.timings.duration < 5000,
+    }, { batch_id: batchId });
+
+    if (!passed) return null;
+
+    try {
+        const body    = JSON.parse(res.body);
+        const updates = body?.result?.data || body?.result || body?.data || [];
+        logSuccess('batch_updates', res.status, res.timings.duration, { batch_id: batchId, returned: updates.length });
+        for (const u of updates) {
+            logSuccess('batch_updates_item', 200, 0, { title: u.title, createdAt: u.createdAt });
+        }
+        return updates;
+    } catch (e) {
+        logWarning('batch_updates', 'json_parse_error', { error: String(e) });
+        return null;
+    }
+}
+
+function loadBatchSupport(token, batchId) {
+    const res = http.get(
+        `${BASE_URL}/api/v1/feedbacks/batch/support?id=${batchId}&page=1&limit=100&filter=all`,
+        { headers: baseHeaders(token), timeout: '30s', tags: { type: 'batch_support', endpoint: 'batch_support' } }
+    );
+
+    const passed = handleResponse(res, 'batch_support', {
+        'batch_support: status 200':  (r) => r.status >= 200 && r.status < 300,
+        'batch_support: has result':  (r) => { try { const b = JSON.parse(r.body); return !!(b?.result || b?.data); } catch { return false; } },
+        'batch_support: fast (<5 s)': (r) => r.timings.duration < 5000,
+    }, { batch_id: batchId });
+
+    if (!passed) return null;
+
+    try {
+        const body    = JSON.parse(res.body);
+        const tickets = body?.result?.data || body?.result || body?.data || [];
+        logSuccess('batch_support', res.status, res.timings.duration, { batch_id: batchId, returned: tickets.length });
+        for (const t of tickets) {
+            logSuccess('batch_support_item', 200, 0, { subject: t.subject || t.title, status: t.status });
+        }
+        return tickets;
+    } catch (e) {
+        logWarning('batch_support', 'json_parse_error', { error: String(e) });
+        return null;
+    }
+}
+
+/*
+// ══════════════════════════════════════════════════════════════════════════════
+// Labs step functions — CipherLabs full journey (DISABLED)
+// ══════════════════════════════════════════════════════════════════════════════
+
 function loadLabsProblems(token) {
     const res = http.get(
         `${BASE_URL}/api/v1/labs/problems?type=normal&problemType=all&page=1&limit=10`,
@@ -454,7 +597,6 @@ function loadLabsProblems(token) {
 
     try {
         const body     = JSON.parse(res.body);
-        // API may return { result: [...] } or { data: [...] } — handle both
         const problems = body?.result?.data || body?.result || body?.data || [];
         const total    = body?.result?.totalCount ?? body?.totalCount ?? problems.length;
 
@@ -482,13 +624,6 @@ function loadLabsProblems(token) {
     }
 }
 
-/**
- * loadLabsWeekly(token)
- * [11] GET /api/v1/labs/problems?type=weekly&problemType=all&page=1&limit=10
- *
- * Identical structure to loadLabsProblems but fetches the weekly challenge set.
- * Weekly problems typically have deadlines — the expiry field is logged per item.
- */
 function loadLabsWeekly(token) {
     const res = http.get(
         `${BASE_URL}/api/v1/labs/problems?type=weekly&problemType=all&page=1&limit=10`,
@@ -531,15 +666,6 @@ function loadLabsWeekly(token) {
     }
 }
 
-/**
- * loadLabsProblemDetail(token)
- * [11] GET /api/v1/labs/problem?slug={slug}&type=coding
- *
- * Fetches the full problem detail page — description, constraints, examples,
- * starter code. Uses PROBLEM_SLUG and LAB_TYPE env vars.
- *
- * [15] SAFE DEFAULT: skipped if PROBLEM_SLUG is not provided.
- */
 function loadLabsProblemDetail(token) {
     if (!PROBLEM_SLUG) {
         logWarning('labs_problem_detail', 'skipped_no_slug_env_var', { hint: 'Set -e PROBLEM_SLUG=your-slug' });
@@ -568,7 +694,6 @@ function loadLabsProblemDetail(token) {
             title:       problem.title || problem.name,
             difficulty:  problem.difficulty,
             lab_type:    LAB_TYPE,
-            // Grab problemId from response if PROBLEM_ID was not provided via env
             problem_id:  problem._id || problem.id || PROBLEM_ID,
         });
 
@@ -579,16 +704,7 @@ function loadLabsProblemDetail(token) {
     }
 }
 
-/**
- * loadLabsTags(token)
- * [11] GET /api/v1/labs/tags?type=problem
- *      GET /api/v1/labs/tags?type=company
- *
- * Fetches both problem tags and company tags in two sequential requests.
- * Tags are used by the filter panel in the Labs UI.
- */
 function loadLabsTags(token) {
-    // Problem tags
     const resProblem = http.get(
         `${BASE_URL}/api/v1/labs/tags?type=problem`,
         { headers: baseHeaders(token), timeout: '30s', tags: { type: 'labs_tags', endpoint: 'labs_tags' } }
@@ -600,9 +716,8 @@ function loadLabsTags(token) {
         'labs_tags_problem: fast (<5 s)': (r) => r.timings.duration < 5000,
     }, { tag_type: 'problem' });
 
-    sleep(0.5);   // Small gap between the two tag requests
+    sleep(0.5);
 
-    // Company tags
     const resCompany = http.get(
         `${BASE_URL}/api/v1/labs/tags?type=company`,
         { headers: baseHeaders(token), timeout: '30s', tags: { type: 'labs_tags', endpoint: 'labs_tags' } }
@@ -617,15 +732,6 @@ function loadLabsTags(token) {
     return passed;
 }
 
-/**
- * loadLabsActivity(token)
- * [11] GET /api/v1/labs/activity
- *      GET /api/v1/labs/activity?type=normal
- *      GET /api/v1/labs/activity?type=weekly
- *
- * Fetches the user's submission activity heatmap data (all three variants).
- * Mirrors what the Labs dashboard loads on page open.
- */
 function loadLabsActivity(token) {
     const variants = [
         { url: `${BASE_URL}/api/v1/labs/activity`,              label: 'all'    },
@@ -648,20 +754,12 @@ function loadLabsActivity(token) {
 
         if (!passed) allPassed = false;
 
-        sleep(0.3);   // Small gap between activity variants
+        sleep(0.3);
     }
 
     return allPassed;
 }
 
-/**
- * loadLabsSubmissions(token)
- * [11] GET /api/v1/labs/submissions?problemId={problemId}&type=coding
- *      GET /api/v1/labs/submissions?problemId={problemId}&type=sql
- *
- * Fetches submission history for the target problem.
- * [15] SAFE DEFAULT: skipped if PROBLEM_ID not provided.
- */
 function loadLabsSubmissions(token) {
     if (!PROBLEM_ID) {
         logWarning('labs_submissions', 'skipped_no_problem_id_env_var', { hint: 'Set -e PROBLEM_ID=your-id' });
@@ -706,18 +804,6 @@ function loadLabsSubmissions(token) {
     }
 }
 
-/**
- * runLabsSolution(token)
- * [11] POST /api/v1/labs/run
- *
- * Runs the user's code against the sample test cases (does NOT submit).
- * This is the "Run" button in the Labs editor.
- *
- * Body: { problemId, slug, userCode, language }
- *
- * [13] Relaxed P95 = 10 s since code execution includes compile + sandbox time.
- * [15] SAFE DEFAULT: skipped if PROBLEM_ID or PROBLEM_SLUG not provided.
- */
 function runLabsSolution(token) {
     if (!PROBLEM_ID || !PROBLEM_SLUG) {
         logWarning('labs_run', 'skipped_missing_env_vars', {
@@ -742,7 +828,6 @@ function runLabsSolution(token) {
     );
 
     const passed = handleResponse(res, 'labs_run', {
-        // Accepts 200 (result ready) or 202 (accepted, processing async)
         'labs_run: accepted':       (r) => r.status === 200 || r.status === 202,
         'labs_run: has result':     (r) => { try { const b = JSON.parse(r.body); return !!b?.result || !!b?.data || !!b?.output; } catch { return false; } },
         'labs_run: under 10 s':     (r) => r.timings.duration < 10000,
@@ -771,22 +856,6 @@ function runLabsSolution(token) {
     }
 }
 
-/**
- * submitLabsSolution(token)
- * [11] POST /api/v1/labs/submit
- *
- * Submits the final solution. Runs against ALL test cases (not just samples).
- * This is the "Submit" button in the Labs editor.
- *
- * Body: { problemId, slug, userCode, language }
- *
- * [15] SAFE DEFAULT: skipped if PROBLEM_ID or PROBLEM_SLUG not provided.
- *
- * NOTE: In a real load test you generally want fewer submit calls than run
- * calls. Consider wrapping the default() flow so submit only fires on
- * a percentage of iterations:
- *   if (Math.random() < 0.2) submitLabsSolution(token);   // 20% of VUs
- */
 function submitLabsSolution(token) {
     if (!PROBLEM_ID || !PROBLEM_SLUG) {
         logWarning('labs_submit', 'skipped_missing_env_vars', {
@@ -838,15 +907,16 @@ function submitLabsSolution(token) {
         return null;
     }
 }
+*/
 
 // ══════════════════════════════════════════════════════════════════════════════
-// Default function — full VU scenario  [14]
+// Default function — full VU scenario
 // ══════════════════════════════════════════════════════════════════════════════
 
 export default function () {
     const user = users[__VU % users.length];
 
-    // ── Step 1: Login ────────────────────────────────────────────────────────
+    // Step 1: Login
     const token = loginWithRetry(user);
     if (!token) {
         logWarning('flow', 'vu_aborted_no_token', { email: user.email, vu: __VU });
@@ -855,7 +925,7 @@ export default function () {
     }
     sleep(2);
 
-    // ── Step 2: Load batch ───────────────────────────────────────────────────
+    // Step 2: Load batch
     const batchId = loadBatch(token);
     if (!batchId) {
         logWarning('flow', 'vu_aborted_no_batch', { email: user.email, vu: __VU });
@@ -864,7 +934,21 @@ export default function () {
     }
     sleep(1);
 
-    // ── Step 3: Batch tests ──────────────────────────────────────────────────
+    // Step 3: Lecture detail block (Lectures → Start Now → tabs)
+    const stage = loadCourseStages(token, COURSE_ID);
+    if (stage) {
+        sleep(1);
+        loadLectureVideo(token, COURSE_ID, 'all');
+        sleep(1);
+        loadLectureVideo(token, COURSE_ID, 'article');
+        sleep(1);
+        loadLectureVideo(token, COURSE_ID, 'test');
+        sleep(1);
+    } else {
+        logWarning('flow', 'lecture_detail_skipped_no_stage', { email: user.email, vu: __VU, batchId });
+    }
+
+    // Step 4: Batch tests (Stage Tests)
     const tests = loadBatchTests(token, batchId);
     if (!tests) {
         logWarning('flow', 'vu_aborted_no_tests', { email: user.email, vu: __VU, batchId });
@@ -873,7 +957,11 @@ export default function () {
     }
     sleep(1);
 
-    // ── Step 4: Practice ─────────────────────────────────────────────────────
+    // Step 4a: Course-stage tests
+    loadCourseStagesTests(token, COURSE_ID);
+    sleep(1);
+
+    // Step 5: Practice
     const practices = loadPractice(token, COURSE_ID);
     if (!practices) {
         logWarning('flow', 'vu_aborted_no_practices', { email: user.email, vu: __VU });
@@ -882,7 +970,7 @@ export default function () {
     }
     sleep(1);
 
-    // ── Step 5: Practice problems ────────────────────────────────────────────
+    // Step 6: Practice problems
     const problems = loadPracticeProblems(token, batchId);
     if (!problems) {
         logWarning('flow', 'vu_aborted_no_practice_problems', { email: user.email, vu: __VU, batchId });
@@ -891,7 +979,7 @@ export default function () {
     }
     sleep(1);
 
-    // ── Step 6: Assignments ──────────────────────────────────────────────────
+    // Step 7: Assignments
     const assignmentList = loadAssignments(token, batchId);
     if (!assignmentList) {
         logWarning('flow', 'vu_aborted_no_assignments', { email: user.email, vu: __VU, batchId });
@@ -900,49 +988,50 @@ export default function () {
     }
     sleep(1);
 
-    // ─────────────────────────────────────────────────────────────────────────
-    // [14] LABS STEPS — Step 7 onward
-    // Full CipherLabs user journey: browse → detail → run → submit
-    // ─────────────────────────────────────────────────────────────────────────
+    // Step 8: Projects
+    loadBatchProjects(token, batchId);
+    sleep(1);
 
-    // ── Step 7: Labs tags (filter panel data) ────────────────────────────────
+    // Step 9: Resources
+    loadBatchResources(token, batchId);
+    sleep(1);
+
+    // Step 10: Updates
+    loadBatchUpdates(token, batchId);
+    sleep(1);
+
+    // Step 11: Support
+    loadBatchSupport(token, batchId);
+    sleep(1);
+
+    /*
+    // ── Labs steps (DISABLED) ──────────────────────────────────────────────
     loadLabsTags(token);
     sleep(1);
 
-    // ── Step 8: User activity heatmap ────────────────────────────────────────
     loadLabsActivity(token);
     sleep(1);
 
-    // ── Step 9: Browse normal problems list ──────────────────────────────────
     loadLabsProblems(token);
     sleep(1);
 
-    // ── Step 10: Browse weekly challenge list ────────────────────────────────
     loadLabsWeekly(token);
     sleep(1);
 
-    // ── Step 11: Open specific problem detail page ───────────────────────────
-    // [15] Skipped automatically if PROBLEM_SLUG not set via env
     loadLabsProblemDetail(token);
     sleep(1);
 
-    // ── Step 12: View previous submissions for this problem ──────────────────
-    // [15] Skipped automatically if PROBLEM_ID not set via env
     loadLabsSubmissions(token);
     sleep(1);
 
-    // ── Step 13: Run solution (sample test cases) ────────────────────────────
-    // [15] Skipped automatically if PROBLEM_ID / PROBLEM_SLUG not set
     runLabsSolution(token);
-    sleep(2);   // Extra think time — users review run output before submitting
+    sleep(2);
 
-    // ── Step 14: Submit final solution ───────────────────────────────────────
-    // [15] Only fires on 30% of iterations to simulate realistic submit ratio
-    // (most users run multiple times before submitting)
     if (Math.random() < 0.30) {
         submitLabsSolution(token);
         sleep(1);
     }
+    */
 }
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -953,19 +1042,26 @@ function extractEpStats(data) {
     const endpoints = [
         'login',
         'batch',
+        'course_stages',
+        'course_stages_video',
         'batch_tests',
+        'course_stages_tests',
         'practice',
         'practice_problems',
         'assignments',
-        // [11] Labs endpoints included in report
-        'labs_problems',
-        'labs_weekly',
-        'labs_problem_detail',
-        'labs_tags',
-        'labs_activity',
-        'labs_submissions',
-        'labs_run',
-        'labs_submit',
+        'batch_projects',
+        'batch_resources',
+        'batch_updates',
+        'batch_support',
+        // Labs endpoints (disabled — uncomment if labs steps are re-enabled)
+        // 'labs_problems',
+        // 'labs_weekly',
+        // 'labs_problem_detail',
+        // 'labs_tags',
+        // 'labs_activity',
+        // 'labs_submissions',
+        // 'labs_run',
+        // 'labs_submit',
     ];
 
     const result = {};
@@ -1033,11 +1129,11 @@ export function handleSummary(data) {
     console.log(`  P99 Duration    : ${r('http_req_duration', 'p(99)').toFixed(0)} ms`);
     console.log(hr);
     console.log('  Per-Endpoint Breakdown:');
-    console.log('  ' + ['Endpoint'.padEnd(22), 'Reqs'.padStart(6), 'Fail'.padStart(6), 'Fail%'.padStart(7), 'Avg'.padStart(8), 'P95'.padStart(8), 'Net'.padStart(5), '5xx'.padStart(5)].join('  '));
-    console.log('  ' + '─'.repeat(85));
+    console.log('  ' + ['Endpoint'.padEnd(24), 'Reqs'.padStart(6), 'Fail'.padStart(6), 'Fail%'.padStart(7), 'Avg'.padStart(8), 'P95'.padStart(8), 'Net'.padStart(5), '5xx'.padStart(5)].join('  '));
+    console.log('  ' + '─'.repeat(87));
     for (const [ep, s] of Object.entries(epStats)) {
         console.log('  ' + [
-            ep.padEnd(22),
+            ep.padEnd(24),
             String(s.requests).padStart(6),
             String(s.failure).padStart(6),
             `${s.failRate.toFixed(1)}%`.padStart(7),
