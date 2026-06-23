@@ -12,6 +12,7 @@
 import http             from 'k6/http';
 import { check, sleep } from 'k6';
 import { SharedArray }  from 'k6/data';
+import { b64encode }    from 'k6/encoding';
 import { textSummary }  from 'https://jslib.k6.io/k6-summary/0.0.1/index.js';
 
 import { registerEndpoint, record, recordTimeout } from './lib/endpoint-metrics.js';
@@ -29,13 +30,14 @@ import { options as stressOptions } from './tests/stress.js';
 const BASE_URL      = __ENV.BASE_URL      || 'https://qa.cipherschools.com';
 const LOGINUSER_API = __ENV.LOGINUSER_API || '/api/v2/users/login';
 const TEST_TYPE     = __ENV.TEST_TYPE     || 'load';
-const BATCH_SLUG    = __ENV.BATCH_SLUG    || 'tes6b207';
-const BATCH_ID      = __ENV.BATCH_ID      || '696dcf94439e992b1b16b207';
-const COURSE_ID     = __ENV.COURSE_ID     || '6a16d5480ee60733a29b63a8';
+const BATCH_SLUG    = __ENV.BATCH_SLUG    || 'newe6f52';
+const BATCH_ID      = __ENV.BATCH_ID      || '6a2a53a7929871dcac7e6f52';
+const COURSE_ID     = __ENV.COURSE_ID     || '69e7026a8b363a37966f65ca';
+const STAGE_ID      = __ENV.STAGE_ID      || '69e7193f8b363a37966f6611';
 
-// videoSeqNo — NEEDS NETWORK VERIFICATION FROM BROWSER DEVTOOLS, may be
-// per-lecture/session and not safely reusable across VUs as a static default.
-const VIDEO_SEQ_NO  = __ENV.VIDEO_SEQ_NO  || 'NTg3OQ==';
+// videoSeqNo — plain numeric value (e.g. 5993). Base64-encoded automatically
+// at request time in loadLectureVideo(), since the API requires it encoded.
+const VIDEO_SEQ_NO  = __ENV.VIDEO_SEQ_NO  || '5993';
 
 /*
 // ── Labs-specific env vars (disabled along with labs steps below) ─────────
@@ -436,9 +438,15 @@ function loadCourseStages(token, courseId) {
 }
 
 // Shared by Videos / Article / Test tabs — same endpoint, differing `filter`.
+// NOTE: this endpoint requires courseId and videoSeqNo base64-encoded
+// (confirmed: plain values return 403 "Argument passed in must be a string
+// of 12 bytes or a string of 24 hex characters or an integer").
 function loadLectureVideo(token, courseId, filter) {
+    const encodedCourseId  = encodeURIComponent(b64encode(courseId));
+    const encodedVideoSeqNo = encodeURIComponent(b64encode(String(VIDEO_SEQ_NO)));
+
     const res = http.get(
-        `${BASE_URL}/api/v3/course-stages/video?courseId=${courseId}&videoSeqNo=${VIDEO_SEQ_NO}&page=1&limit=15&filter=${filter}`,
+        `${BASE_URL}/api/v3/course-stages/content?courseId=${encodedCourseId}&videoSeqNo=${encodedVideoSeqNo}&page=1&limit=15&filter=${filter}`,
         { headers: baseHeaders(token), timeout: '30s', tags: { type: 'course_stages_video', endpoint: 'course_stages_video', filter } }
     );
 
